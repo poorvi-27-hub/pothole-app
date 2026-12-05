@@ -6,6 +6,7 @@ import pandas as pd
 from datetime import datetime
 import requests
 
+MUNICIPALITY_WEBHOOK="YOUR LINK HERE"
 st.set_page_config(page_title="Pothole - BBMP Report")
 st.title("🕳️ Pothole Detection for BBMP")
 
