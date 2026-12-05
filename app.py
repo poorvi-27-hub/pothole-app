@@ -46,7 +46,7 @@ st.map(pd.DataFrame([{"lat": lat, "lon": lon}]))
 st.caption("If location is wrong, click Allow Location in Chrome address bar > Reload. On phone it will be 100% exact.")
 
 auto_send = st.toggle("✅ Auto-Send to Municipality", value=True)
-MUNICIPALITY_WEBHOOK = ""https://script.google.com/macros/s/AKfycbx9e8IjvdkJOCfzRXJu0pVrz7mWl-uaBROfa7Ojy02RPwngPt84A3nlXB2ogL8Pk4hU/exec"
+MUNICIPALITY_WEBHOOK = "https://script.google.com/macros/s/AKfycbx9e8IjvdkJOCfzRXJu0pVrz7mWl-uaBROfa7Ojy02RPwngPt84A3nlXB2ogL8Pk4hU/exec"
 
 # ===== 2. PHOTO =====
 st.subheader("📸 2. Pothole Photo")
