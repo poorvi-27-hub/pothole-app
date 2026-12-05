@@ -6,7 +6,7 @@ import pandas as pd
 from datetime import datetime
 import requests
 
-MUNICIPALITY_WEBHOOK="YOUR LINK HERE"
+MUNICIPALITY_WEBHOOK="https://script.google.com/macros/s/AKfycbx9e8IjvdkJOCfzRXJu0pVrz7mWl-uaBROfa7Ojy02RPwngPt84A3nlXB2ogL8Pk4hU/exec"
 st.set_page_config(page_title="Pothole - BBMP Report")
 st.title("🕳️ Pothole Detection for BBMP")
 
