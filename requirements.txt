@@ -1,4 +1,7 @@
 streamlit
 opencv-python-headless
-pillow
 numpy
+pillow
+pandas
+requests
+streamlit-geolocation
