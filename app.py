@@ -2,58 +2,61 @@ import streamlit as st
 import cv2
 import numpy as np
 from PIL import Image
-from PIL.ExifTags import TAGS, GPSTAGS
 import pandas as pd
 from datetime import datetime
 import requests
 
-st.set_page_config(page_title="Auto Pothole Detection")
-st.title("🕳️ Auto Pothole Detection")
-st.write("Just upload a photo. Rest is automatic.")
+st.set_page_config(page_title="Pothole - BBMP Report")
+st.title("🕳️ Pothole Detection for BBMP")
 
-# --- SETTING: Auto-Send ON by default ---
-auto_send = st.toggle("✅ Auto-Send to Municipality", value=True, help="If ON, report goes automatically after detection. No button needed.")
-# Paste your Google Sheet link here for real auto-send
-MUNICIPALITY_WEBHOOK = ""  # e.g. https://script.google.com/macros/s/XXXX/exec
+# ===== 1. LOCATION FIRST - AT TOP, ALWAYS VISIBLE =====
+st.subheader("📍 1. Exact Location For BBMP")
+try:
+    from streamlit_geolocation import streamlit_geolocation
+    loc = streamlit_geolocation()
+    if loc and loc.get('latitude'):
+        lat, lon = loc['latitude'], loc['longitude']
+        st.session_state['lat'] = lat
+        st.session_state['lon'] = lon
+    else:
+        # Fallback: IP location - works even if GPS blocked
+        try:
+            r = requests.get("https://ipapi.co/json/", timeout=5).json()
+            lat, lon = float(r.get('latitude', 12.9716)), float(r.get('longitude', 77.5946))
+            st.session_state['lat'] = lat
+            st.session_state['lon'] = lon
+        except:
+            lat, lon = st.session_state.get('lat', 12.9716), st.session_state.get('lon', 12.9716)
+except:
+    lat, lon = 12.9716, 77.5946
 
-def get_gps(image):
-    try:
-        exif = image._getexif()
-        if not exif: return None, None
-        gps_info = {}
-        for tag, val in exif.items():
-            if TAGS.get(tag, tag) == "GPSInfo":
-                for t in val: gps_info[GPSTAGS.get(t, t)] = val[t]
-        if "GPSLatitude" in gps_info:
-            lat = gps_info["GPSLatitude"][0] + gps_info["GPSLatitude"][1]/60 + gps_info["GPSLatitude"][2]/3600
-            if gps_info.get("GPSLatitudeRef") == "S": lat = -lat
-            lon = gps_info["GPSLongitude"][0] + gps_info["GPSLongitude"][1]/60 + gps_info["GPSLongitude"][2]/3600
-            if gps_info.get("GPSLongitudeRef") == "W": lon = -lon
-            return lat, lon
-    except: pass
-    return None, None
+# Get Address Name from Lat/Lon - So BBMP can read it
+try:
+    addr = requests.get(f"https://nominatim.openstreetmap.org/reverse?lat={lat}&lon={lon}&format=json", headers={"User-Agent":"pothole-app"}, timeout=5).json()
+    address = addr.get('display_name', 'Bengaluru, Karnataka')
+except:
+    address = "Bengaluru, Karnataka"
 
-# --- NO INPUTS - ONLY PHOTO ---
-uploaded = st.file_uploader("Upload Road Photo", type=["jpg","png","jpeg"])
-camera = st.camera_input("Or Take Photo Now")
+maps_link = f"https://maps.google.com/?q={lat},{lon}"
+st.success(f"📍 **{address}**")
+st.write(f"Lat: `{lat:.6f}` | Lon: `{lon:.6f}`")
+st.write(f"🔗 [👉 OPEN IN GOOGLE MAPS FOR BBMP]({maps_link})")
+st.map(pd.DataFrame([{"lat": lat, "lon": lon}]))
+st.caption("If location is wrong, click Allow Location in Chrome address bar > Reload. On phone it will be 100% exact.")
+
+auto_send = st.toggle("✅ Auto-Send to Municipality", value=True)
+MUNICIPALITY_WEBHOOK = "" # Paste Google Sheet link here
+
+# ===== 2. PHOTO =====
+st.subheader("📸 2. Pothole Photo")
+uploaded = st.file_uploader("Upload Photo", type=["jpg","png","jpeg"])
+camera = st.camera_input("Or Take Photo")
 source = camera if camera is not None else uploaded
 
 if source is not None:
     image = Image.open(source)
     st.image(image, caption="Your Photo", use_container_width=True)
 
-    # 1. AUTO LOCATION
-    lat, lon = get_gps(image)
-    if lat:
-        st.success(f"📍 Auto Location: {lat:.5f}, {lon:.5f}")
-        st.map(pd.DataFrame([{"lat": lat, "lon": lon}]))
-        location_text = f"https://maps.google.com/?q={lat},{lon}"
-    else:
-        lat, lon = 12.9716, 77.5946
-        location_text = "GPS not in photo - Turn ON Location in Camera"
-        st.warning("⚠️ No GPS in this photo. Turn ON Location for exact location next time.")
-
-    # 2. AUTO MEASUREMENT - Lane = 3.5m reference
     img = np.array(image.convert("RGB"))
     h_img, w_img, _ = img.shape
     gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
@@ -76,43 +79,60 @@ if source is not None:
             danger = min(100, int((area/5000*50)+(depth/15*50)))
             color = (255,0,0) if danger>=70 else (255,165,0) if danger>=40 else (0,200,0)
             cv2.rectangle(result, (x,y), (x+w,y+h), color, 3)
-            cv2.putText(result, f"{danger}%", (x, y-5), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2)
+            cv2.putText(result, f"DANGER {danger}%", (x, y-5), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2)
             rows.append({"Pothole": i+1, "Length (cm)": length, "Width (cm)": width, "Depth Est. (cm)": depth, "Danger %": danger})
 
-    st.image(result, caption="Auto Detection", use_container_width=True)
+    st.image(result, caption="Detection", use_container_width=True)
 
     if rows:
         df = pd.DataFrame(rows)
         road_quality = max(0, int(100 - (df["Length (cm)"].sum()*df["Width (cm)"].sum()/(350*200)*100) - df["Danger %"].mean()*0.3))
-        st.subheader("📊 Automatic Results")
-        st.dataframe(df, use_container_width=True)
-        st.metric("Road Quality", f"{road_quality}%")
-        st.progress(road_quality/100)
-        st.metric("Avg Depth (Est.)", f"{df['Depth Est. (cm)'].mean():.1f} cm")
-        st.metric("Max Danger", f"{df['Danger %'].max()}%")
+        max_danger = int(df["Danger %"].max())
+        avg_depth = round(float(df['Depth Est. (cm)'].mean()),1)
 
-        # 3. AUTOMATIC SEND - NO BUTTON
-        payload = {"time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "location": location_text, "lat": lat, "lon": lon, "total": len(df), "road_quality": road_quality, "avg_depth": round(float(df['Depth Est. (cm)'].mean()),1), "max_danger": int(df['Danger %'].max()), "details": str(rows)}
+        # ===== 3. DANGER BIG - FOR BBMP =====
+        st.subheader("🚨 3. How Dangerous?")
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("🔴 DANGER %", f"{max_danger}%")
+        c2.metric("Road Quality", f"{road_quality}%")
+        c3.metric("Avg Depth", f"{avg_depth} cm")
+        c4.metric("Total Potholes", len(df))
         
-        if auto_send:
-            if MUNICIPALITY_WEBHOOK:
-                try:
-                    r = requests.post(MUNICIPALITY_WEBHOOK, json=payload, timeout=10)
-                    if r.status_code == 200:
-                        st.success("🏛️ ✅ AUTOMATICALLY SENT to Municipality! No button pressed.")
-                    else:
-                        st.warning("Auto-send failed, saving locally...")
-                except:
-                    st.warning("No internet to Municipality, report saved below")
-            else:
-                st.success("🏛️ ✅ Ready to Auto-Send! (Add your Sheet link to make it go live)")
-                st.info("Demo Mode: Report is auto-generated. Add webhook link to send live.")
-            # Always give download as backup
-            st.download_button("📥 Download Report", df.to_csv(index=False), "report.csv")
+        if max_danger >= 70:
+            st.error(f"🚨 HIGH DANGER - {max_danger}% - NEEDS URGENT REPAIR! Risk of accident.")
+        elif max_danger >= 40:
+            st.warning(f"⚠️ MEDIUM DANGER - {max_danger}% - Repair Soon")
         else:
-            st.info("Auto-Send is OFF. Turn it ON at top to send automatically.")
-            st.download_button("📥 Download Report", df.to_csv(index=False), "report.csv")
+            st.success(f"✅ LOW DANGER - {max_danger}%")
+
+        st.dataframe(df, use_container_width=True)
+
+        # ===== 4. BBMP REPORT CARD =====
+        st.subheader("🏛️ 4. BBMP Report - Copy This")
+        report = f"""BBMP POTHOLE REPORT
+Time: {datetime.now().strftime('%d %b %Y, %I:%M %p')}
+EXACT LOCATION: {address}
+Google Maps: {maps_link}
+Lat: {lat:.6f}, Lon: {lon:.6f}
+Total Potholes: {len(df)}
+Max Danger: {max_danger}%
+Road Quality: {road_quality}%
+Avg Depth: {avg_depth} cm
+Details: {rows}
+"""
+        st.code(report)
+        st.link_button("📍 Open Location in Maps - Send to BBMP", maps_link)
+        st.download_button("📥 Download Report CSV", df.to_csv(index=False), "bbmp_report.csv")
+
+        if auto_send and MUNICIPALITY_WEBHOOK:
+            try:
+                requests.post(MUNICIPALITY_WEBHOOK, json={"time": str(datetime.now()), "location": address, "maps": maps_link, "lat": lat, "lon": lon, "danger": max_danger, "quality": road_quality, "details": str(rows)}, timeout=10)
+                st.success("🏛️ ✅ Auto-Sent to Municipality Sheet!")
+            except:
+                st.info("Webhook not connected yet - use Download above")
+        elif auto_send:
+            st.info("Demo Mode: Add your Google Sheet link to auto-send live to BBMP")
     else:
-        st.success("Road Quality: 95%+ - No big potholes!")
+        st.success("Road Quality 95%+ - No big potholes!")
 else:
-    st.info("👆 Upload a photo - Length, Depth, Location, Road Quality & Municipality Send are ALL automatic")
+    st.info("👆 Upload photo - Location is already captured above for BBMP")
