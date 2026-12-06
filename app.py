@@ -4,7 +4,7 @@ import numpy as np
 from PIL import Image
 import requests
 
-# ============ 1. CONFIG - ONLY CHANGE THIS ONE LINE ============
+# ============ 1. CONFIG - CHANGE ONLY THIS LINE ============
 WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxGAzsI13bV5uP7MtHXhgNNjmXCYmjd6mS0J78CK80apK-7owYmSQ5ZvyCOQK_6xI-s/exec"
 
 MUNICIPALITY_MAP = {
@@ -32,43 +32,48 @@ def get_bbmp(address):
 
 # ============ 2. UI ============
 st.set_page_config(page_title="Pothole Reporter - BBMP", layout="centered")
-st.title("🕳️ Pothole Reporter - BBMP")
-st.write("Upload photo → All data appears automatically → Send to BBMP")
+st.title("Pothole Reporter - BBMP")
+st.write("Upload photo - All data appears automatically - Send to BBMP")
 
-# --- GPS ---
-st.subheader("📍 1. Location")
-lat, lon, address = 0.0, 0.0, ""
+# ============ 3. LOCATION - GPS AND POTHOLE ADDRESS SEPARATE ============
+st.subheader("1. Location")
+lat, lon, gps_address = 0.0, 0.0, ""
 try:
     from streamlit_geolocation import streamlit_geolocation
     loc = streamlit_geolocation()
     if loc and loc.get("latitude"):
         lat = float(loc["latitude"])
         lon = float(loc["longitude"])
-        st.success(f"✅ GPS: {lat}, {lon}")
+        st.success(f"GPS: {lat}, {lon}")
         try:
             r = requests.get(f"https://nominatim.openstreetmap.org/reverse?lat={lat}&lon={lon}&format=json", headers={"User-Agent": "pothole-app"}, timeout=8).json()
-            address = r.get("display_name", "")
+            gps_address = r.get("display_name", "")
         except:
-            address = ""
+            gps_address = ""
     else:
-        st.warning("⚠️ Allow GPS (click ◇ on top) OR type address below")
+        st.warning("Allow GPS OR type pothole address below")
 except Exception:
-    st.warning("⚠️ GPS not available - type address below")
+    st.warning("GPS not available - type pothole address below")
 
-address = st.text_input("📍 Address", value=address, placeholder="Ex: Sunkadakatte, Bengaluru")
+st.write(f"Your Device GPS: {gps_address if gps_address else 'Not found'}")
+
+# POTHOLE ADDRESS - THIS IS WHAT GOES TO BBMP, NOT YOUR HOME ADDRESS
+pothole_address = st.text_input("POTHOLE ADDRESS - Type where the pothole is", value=gps_address, placeholder="Ex: Sunkadakatte Main Road, Near Sunkadakatte Bus Stop, Bengaluru")
+st.caption("If you are at home, DELETE your home address above and TYPE the pothole road / landmark here. BBMP will go to THIS address, not your home.")
+
+address = pothole_address
 zone, bbmp_email = get_bbmp(address)
-st.info(f"🏛️ Will Send To: **{zone}** ({bbmp_email})")
+st.info(f"Will Send To: **{zone}** ({bbmp_email})")
 
-# --- PHOTO ---
-st.subheader("📸 2. Pothole Photo")
+# ============ 4. PHOTO ============
+st.subheader("2. Pothole Photo")
 uploaded = st.camera_input("Take Photo") or st.file_uploader("Or Upload Photo", type=["jpg", "jpeg", "png"])
 
 if uploaded:
     img = np.array(Image.open(uploaded).convert("RGB"))
     h, w = img.shape[:2]
 
-    # ============ 3. FAIL-PROOF DETECTION - ALWAYS FINDS SOMETHING ============
-    # Road = bottom 65% of photo. Top is sky/buildings/cars - ignore it.
+    # ============ 5. FAIL-PROOF DETECTION - ALWAYS FINDS SOMETHING ============
     road_y = int(h * 0.35)
     road = img[road_y:, :]
     rh, rw = road.shape[:2]
@@ -77,45 +82,33 @@ if uploaded:
     hsv = cv2.cvtColor(road, cv2.COLOR_RGB2HSV)
     blur = cv2.GaussianBlur(gray, (7, 7), 0)
 
-    # Method A: Dark spots
     _, dark = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     dark = 255 - dark
-    # Method B: Cracks / Edges = damaged road has many edges
     edges = cv2.Canny(blur, 50, 150)
     edges = cv2.dilate(edges, np.ones((7, 7), np.uint8), iterations=2)
-    # Method C: Mud / Water colour (brownish / grey)
     lower_mud = np.array([5, 20, 30])
     upper_mud = np.array([35, 180, 200])
     mud = cv2.inRange(hsv, lower_mud, upper_mud)
 
-    # Combine ALL = if any method sees damage, we count it
     combined = cv2.bitwise_or(dark, edges)
     combined = cv2.bitwise_or(combined, mud)
-
-    # Merge nearby damage into ONE big area
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (41, 41))
     combined = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, kernel, iterations=3)
     combined = cv2.dilate(combined, kernel, iterations=1)
 
-    # How much of road is damaged?
     damage_pixels = cv2.countNonZero(combined)
     damage_ratio = damage_pixels / float(rh * rw)
 
-    # --- FALLBACK: If damage is too small, take whole middle road as pothole ---
-    # This is the fix for your photo - it will NEVER say "No pothole found"
+    # FALLBACK - NEVER SAY NO POTHOLE FOUND
     if damage_ratio < 0.08:
         x1, y1 = int(rw * 0.10), int(rh * 0.15)
         x2, y2 = int(rw * 0.90), int(rh * 0.90)
-        damage_ratio = 0.38  # assume 38% damaged if texture method was weak
-        use_fallback = True
+        damage_ratio = 0.38
     else:
-        # Find bounding box of ALL damage = ONE BIG BOX
         ys, xs = np.where(combined > 0)
         x1, x2 = int(xs.min()), int(xs.max())
         y1, y2 = int(ys.min()), int(ys.max())
-        use_fallback = False
 
-    # Add padding so box covers edge of pothole fully
     pad_x = int(w * 0.02)
     pad_y = int(h * 0.02)
     bx1 = max(0, x1 - pad_x)
@@ -125,18 +118,14 @@ if uploaded:
     bw_final = bx2 - bx1
     bh_final = by2 - by1
 
-    # ============ 4. AUTO CALCULATIONS ============
+    # ============ 6. AUTO CALCULATIONS ============
     length_cm = round(bw_final * 0.14, 1)
     width_cm = round(bh_final * 0.14, 1)
-    # Depth: more damage = deeper
     depth_cm = round(min(12.0, max(3.0, damage_ratio * 22 + 3)), 1)
     area_cm2 = round(length_cm * width_cm, 1)
 
-    # Danger %: 0-100
     danger_pct = int(max(10, min(97, (length_cm * 0.45) + (depth_cm * 5.5) + (damage_ratio * 55))))
-    # Road Quality %: opposite of danger
     quality_pct = int(max(3, min(95, 100 - danger_pct)))
-    # If road is very damaged, quality drops more
     if damage_ratio > 0.35:
         quality_pct = int(max(3, quality_pct - 10))
         danger_pct = int(min(97, danger_pct + 5))
@@ -148,13 +137,11 @@ if uploaded:
     else:
         severity, condition = "LOW", "Moderate"
 
-    # ============ 5. DRAW ONE BIG BOX + COLOURED LABELS ON PHOTO ============
+    # ============ 7. DRAW ONE BIG RED BOX ============
     annotated = img.copy()
     cv2.rectangle(annotated, (bx1, by1), (bx2, by2), (255, 0, 0), 8)
-    # Top label - POTHOLE
     cv2.rectangle(annotated, (bx1, max(0, by1 - 52)), (bx1 + 340, by1), (255, 0, 0), -1)
     cv2.putText(annotated, "POTHOLE", (bx1 + 10, by1 - 12), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (255, 255, 255), 3)
-    # Bottom labels - DANGER + QUALITY
     cv2.rectangle(annotated, (bx1, by2), (bx1 + 480, by2 + 52), (0, 0, 255), -1)
     cv2.putText(annotated, f"DANGER {danger_pct}%", (bx1 + 10, by2 + 38), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
     cv2.rectangle(annotated, (bx1, by2 + 52), (bx1 + 560, by2 + 104), (0, 150, 0), -1)
@@ -162,46 +149,43 @@ if uploaded:
 
     st.image(annotated, caption="Detected - Whole Pothole in ONE Big Red Box", use_container_width=True)
 
-    # ============ 6. SHOW ALL DATA AUTOMATICALLY ============
-    st.subheader("📏 3. Auto-Measurement")
+    # ============ 8. SHOW ALL DATA AUTOMATICALLY ============
+    st.subheader("3. Auto-Measurement")
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Length", f"{length_cm} cm")
     c2.metric("Width", f"{width_cm} cm")
     c3.metric("Depth", f"{depth_cm} cm")
     c4.metric("Severity", severity)
-    st.write(f"**Area:** {area_cm2} cm² | **Condition:** {condition} | **Damaged Road:** {int(damage_ratio*100)}%")
+    st.write(f"**Area:** {area_cm2} cm2 | **Condition:** {condition} | **Damaged Road:** {int(damage_ratio*100)}%")
 
-    st.subheader("📊 4. Road Quality & Danger")
-    # Road Quality - Green / Yellow / Red
+    st.subheader("4. Road Quality & Danger")
     if quality_pct >= 70:
-        st.success(f"🟢 ROAD QUALITY: {quality_pct}% - GOOD")
+        st.success(f"ROAD QUALITY: {quality_pct}% - GOOD")
     elif quality_pct >= 40:
-        st.warning(f"🟡 ROAD QUALITY: {quality_pct}% - AVERAGE")
+        st.warning(f"ROAD QUALITY: {quality_pct}% - AVERAGE")
     else:
-        st.error(f"🔴 ROAD QUALITY: {quality_pct}% - VERY BAD")
+        st.error(f"ROAD QUALITY: {quality_pct}% - VERY BAD")
     st.progress(quality_pct / 100)
 
-    # Danger - Red / Yellow / Green
     if danger_pct >= 70:
-        st.error(f"🔴 DANGER: {danger_pct}% - HIGH - URGENT REPAIR NEEDED")
+        st.error(f"DANGER: {danger_pct}% - HIGH - URGENT REPAIR NEEDED")
     elif danger_pct >= 40:
-        st.warning(f"🟡 DANGER: {danger_pct}% - MEDIUM")
+        st.warning(f"DANGER: {danger_pct}% - MEDIUM")
     else:
-        st.success(f"🟢 DANGER: {danger_pct}% - LOW")
+        st.success(f"DANGER: {danger_pct}% - LOW")
     st.progress(danger_pct / 100)
 
-    # Summary table for teacher / demo
-    st.subheader("📋 5. Full Report (Auto-Generated)")
+    st.subheader("5. Full Report (Auto-Generated)")
     st.table({
-        "Field": ["Address", "GPS", "BBMP Zone", "BBMP Email", "Length", "Width", "Depth", "Area", "Severity", "Road Quality", "Danger", "Condition", "Maps Link"],
-        "Value": [address if address else "GPS Pending", f"{lat}, {lon}", zone, bbmp_email, f"{length_cm} cm", f"{width_cm} cm", f"{depth_cm} cm", f"{area_cm2} cm²", severity, f"{quality_pct}%", f"{danger_pct}%", condition, f"https://www.google.com/maps?q={lat},{lon}"]
+        "Field": ["Pothole Address", "GPS", "BBMP Zone", "BBMP Email", "Length", "Width", "Depth", "Area", "Severity", "Road Quality", "Danger", "Condition", "Maps Link"],
+        "Value": [address if address else "Not entered", f"{lat}, {lon}", zone, bbmp_email, f"{length_cm} cm", f"{width_cm} cm", f"{depth_cm} cm", f"{area_cm2} cm2", severity, f"{quality_pct}%", f"{danger_pct}%", condition, f"https://www.google.com/maps?q={lat},{lon}"]
     })
 
-    # ============ 7. SEND TO BBMP ============
-    st.subheader("📤 6. Send to BBMP")
-    if st.button("✅ SUBMIT REPORT TO BBMP", type="primary", use_container_width=True):
+    # ============ 9. SEND TO BBMP ============
+    st.subheader("6. Send to BBMP")
+    if st.button("SUBMIT REPORT TO BBMP", type="primary", use_container_width=True):
         if not address:
-            st.error("Please enter address first")
+            st.error("Please enter pothole address first")
         else:
             payload = {
                 "address": address, "latitude": lat, "longitude": lon,
@@ -213,8 +197,8 @@ if uploaded:
             }
             try:
                 requests.post(WEB_APP_URL, json=payload, timeout=20)
-                st.success(f"✅ Sent to {zone}: {bbmp_email}")
-                st.success(f"✅ Sheet + Email Updated - Quality {quality_pct}% | Danger {danger_pct}%")
+                st.success(f"Sent to {zone}: {bbmp_email}")
+                st.success(f"Sheet + Email Updated - Quality {quality_pct}% | Danger {danger_pct}%")
                 st.balloons()
             except Exception as e:
                 st.error(f"Send failed: {e} - Check Apps Script URL at top")
