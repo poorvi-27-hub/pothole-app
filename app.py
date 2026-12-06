@@ -3,137 +3,165 @@ import cv2
 import numpy as np
 from PIL import Image
 import pandas as pd
-from datetime import datetime
+import datetime
 import requests
 
-MUNICIPALITY_WEBHOOK="https://script.google.com/macros/s/AKfycbx9e8IjvdkJOCfzRXJu0pVrz7mWl-uaBROfa7Ojy02RPwngPt84A3nlXB2ogL8Pk4hU/exec"
-st.set_page_config(page_title="Pothole - BBMP Report")
-st.title("🕳️ Pothole Detection for BBMP")
+MUNICIPALITY_WEBHOOK = "PASTE_YOUR_APPS_SCRIPT_LINK_HERE"
 
-# ===== 1. LOCATION FIRST - AT TOP, ALWAYS VISIBLE =====
-st.subheader("📍 1. Exact Location For BBMP")
-try:
-    from streamlit_geolocation import streamlit_geolocation
-    loc = streamlit_geolocation()
-    if loc and loc.get('latitude'):
-        lat, lon = loc['latitude'], loc['longitude']
-        st.session_state['lat'] = lat
-        st.session_state['lon'] = lon
-    else:
-        # Fallback: IP location - works even if GPS blocked
-        try:
-            r = requests.get("https://ipapi.co/json/", timeout=5).json()
-            lat, lon = float(r.get('latitude', 12.9716)), float(r.get('longitude', 77.5946))
-            st.session_state['lat'] = lat
-            st.session_state['lon'] = lon
-        except:
-            lat, lon = st.session_state.get('lat', 12.9716), st.session_state.get('lon', 12.9716)
-except:
-    lat, lon = 12.9716, 77.5946
+# --- AUTO MUNICIPALITY MAP ---
+MUNICIPALITY_MAP = {
+    "Kumbalagodu": "rrnagar.bbmp@gmail.com",
+    "Mysore Road": "rrnagar.bbmp@gmail.com",
+    "Rajarajeshwari Nagar": "rrnagar.bbmp@gmail.com",
+    "Kengeri": "rrnagar.bbmp@gmail.com",
+    "Jayanagar": "jayanagar.bbmp@gmail.com",
+    "JP Nagar": "jayanagar.bbmp@gmail.com",
+    "MG Road": "east.bbmp@gmail.com",
+    "Indiranagar": "east.bbmp@gmail.com",
+    "Malleshwaram": "west.bbmp@gmail.com",
+    "Yelahanka": "yelahanka.bbmp@gmail.com",
+}
+DEFAULT_EMAIL = "bbmp.helpline@gmail.com"
 
-# Get Address Name from Lat/Lon - So BBMP can read it
-try:
-    addr = requests.get(f"https://nominatim.openstreetmap.org/reverse?lat={lat}&lon={lon}&format=json", headers={"User-Agent":"pothole-app"}, timeout=5).json()
-    address = addr.get('display_name', 'Bengaluru, Karnataka')
-except:
-    address = "Bengaluru, Karnataka"
+def get_municipality_email(area_name):
+    if not area_name:
+        return DEFAULT_EMAIL, "BBMP Central"
+    for area, email in MUNICIPALITY_MAP.items():
+        if area.lower() in area_name.lower():
+            return email, area
+    return DEFAULT_EMAIL, "BBMP Central"
 
-maps_link = f"https://maps.google.com/?q={lat},{lon}"
-st.success(f"📍 **{address}**")
-st.write(f"Lat: `{lat:.6f}` | Lon: `{lon:.6f}`")
-st.write(f"🔗 [👉 OPEN IN GOOGLE MAPS FOR BBMP]({maps_link})")
-st.map(pd.DataFrame([{"lat": lat, "lon": lon}]))
-st.caption("If location is wrong, click Allow Location in Chrome address bar > Reload. On phone it will be 100% exact.")
+st.set_page_config(page_title="Pothole - BBMP Report", layout="centered")
+st.title("🕳️ Pothole Reporter - BBMP")
+st.write("Report a pothole. No account needed. Location will be auto-captured if you allow it.")
 
-auto_send = st.toggle("✅ Auto-Send to Municipality", value=True)
-MUNICIPALITY_WEBHOOK = "https://script.google.com/macros/s/AKfycbx9e8IjvdkJOCfzRXJu0pVrz7mWl-uaBROfa7Ojy02RPwngPt84A3nlXB2ogL8Pk4hU/exec"
+# --- 1. LOCATION FIRST ---
+st.subheader("📍 1. Location")
+from streamlit_geolocation import streamlit_geolocation
 
-# ===== 2. PHOTO =====
-st.subheader("📸 2. Pothole Photo")
-uploaded = st.file_uploader("Upload Photo", type=["jpg","png","jpeg"])
-camera = st.camera_input("Or Take Photo")
-source = camera if camera is not None else uploaded
+location_data = streamlit_geolocation()
+lat = None
+lon = None
+address = ""
 
-if source is not None:
-    image = Image.open(source)
-    st.image(image, caption="Your Photo", use_container_width=True)
-
-    img = np.array(image.convert("RGB"))
-    h_img, w_img, _ = img.shape
-    gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
-    edges = cv2.Canny(cv2.GaussianBlur(gray, (5,5), 0), 50, 150)
-    contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    px_to_cm = 350 / w_img
-    result = img.copy()
-    rows = []
-
-    for i, c in enumerate(contours):
-        area_px = cv2.contourArea(c)
-        if area_px > 800:
-            x,y,w,h = cv2.boundingRect(c)
-            length = round(w * px_to_cm, 1)
-            width = round(h * px_to_cm, 1)
-            area = round(area_px * (px_to_cm**2), 1)
-            roi = gray[y:y+h, x:x+w]
-            darkness = 255 - np.mean(roi) if roi.size>0 else 0
-            depth = round(min(15, max(1, darkness/10)), 1)
-            danger = min(100, int((area/5000*50)+(depth/15*50)))
-            color = (255,0,0) if danger>=70 else (255,165,0) if danger>=40 else (0,200,0)
-            cv2.rectangle(result, (x,y), (x+w,y+h), color, 3)
-            cv2.putText(result, f"DANGER {danger}%", (x, y-5), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2)
-            rows.append({"Pothole": i+1, "Length (cm)": length, "Width (cm)": width, "Depth Est. (cm)": depth, "Danger %": danger})
-
-    st.image(result, caption="Detection", use_container_width=True)
-
-    if rows:
-        df = pd.DataFrame(rows)
-        road_quality = max(0, int(100 - (df["Length (cm)"].sum()*df["Width (cm)"].sum()/(350*200)*100) - df["Danger %"].mean()*0.3))
-        max_danger = int(df["Danger %"].max())
-        avg_depth = round(float(df['Depth Est. (cm)'].mean()),1)
-
-        # ===== 3. DANGER BIG - FOR BBMP =====
-        st.subheader("🚨 3. How Dangerous?")
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("🔴 DANGER %", f"{max_danger}%")
-        c2.metric("Road Quality", f"{road_quality}%")
-        c3.metric("Avg Depth", f"{avg_depth} cm")
-        c4.metric("Total Potholes", len(df))
-        
-        if max_danger >= 70:
-            st.error(f"🚨 HIGH DANGER - {max_danger}% - NEEDS URGENT REPAIR! Risk of accident.")
-        elif max_danger >= 40:
-            st.warning(f"⚠️ MEDIUM DANGER - {max_danger}% - Repair Soon")
-        else:
-            st.success(f"✅ LOW DANGER - {max_danger}%")
-
-        st.dataframe(df, use_container_width=True)
-
-        # ===== 4. BBMP REPORT CARD =====
-        st.subheader("🏛️ 4. BBMP Report - Copy This")
-        report = f"""BBMP POTHOLE REPORT
-Time: {datetime.now().strftime('%d %b %Y, %I:%M %p')}
-EXACT LOCATION: {address}
-Google Maps: {maps_link}
-Lat: {lat:.6f}, Lon: {lon:.6f}
-Total Potholes: {len(df)}
-Max Danger: {max_danger}%
-Road Quality: {road_quality}%
-Avg Depth: {avg_depth} cm
-Details: {rows}
-"""
-        st.code(report)
-        st.link_button("📍 Open Location in Maps - Send to BBMP", maps_link)
-        st.download_button("📥 Download Report CSV", df.to_csv(index=False), "bbmp_report.csv")
-
-        if auto_send and MUNICIPALITY_WEBHOOK:
-            try:
-                requests.post(MUNICIPALITY_WEBHOOK, json={"time": str(datetime.now()), "location": address, "maps": maps_link, "lat": lat, "lon": lon, "danger": max_danger, "quality": road_quality, "details": str(rows)}, timeout=10)
-                st.success("🏛️ ✅ Auto-Sent to Municipality Sheet!")
-            except:
-                st.info("Webhook not connected yet - use Download above")
-        elif auto_send:
-            st.info("Demo Mode: Add your Google Sheet link to auto-send live to BBMP")
-    else:
-        st.success("Road Quality 95%+ - No big potholes!")
+if location_data and location_data.get("latitude"):
+    lat = location_data["latitude"]
+    lon = location_data["longitude"]
+    st.success(f"GPS Found: {lat}, {lon}")
 else:
-    st.info("👆 Upload photo - Location is already captured above for BBMP")
+    st.warning("GPS not allowed / blocked. Using fallback: Bengaluru")
+    try:
+        r = requests.get("https://ipapi.co/json/", timeout=5).json()
+        lat = r.get("latitude", 12.9716)
+        lon = r.get("longitude", 77.5946)
+    except:
+        lat = 12.9716
+        lon = 77.5946
+
+# Get address from Lat/Lon
+try:
+    from geopy.geocoders import Nominatim
+    geolocator = Nominatim(user_agent="pothole_app")
+    loc_info = geolocator.reverse(f"{lat}, {lon}", timeout=10)
+    address = loc_info.address if loc_info else f"{lat}, {lon}"
+except:
+    address = f"{lat}, {lon}"
+
+st.write(f"**Address:** {address}")
+maps_link = f"https://maps.google.com/?q={lat},{lon}"
+st.write(f"[📍 Open in Google Maps]({maps_link})")
+
+# Auto-detect municipality
+municipality_email, matched_area = get_municipality_email(address)
+st.info(f"🏛️ This pothole belongs to: **{matched_area}** → {municipality_email}")
+
+# --- 2. PHOTO + DETECTION ---
+st.subheader("📸 2. Pothole Photo")
+photo = st.camera_input("Take photo of pothole") or st.file_uploader("Or upload photo", type=["jpg", "jpeg", "png"])
+
+photo_url = ""
+pothole_detected = False
+if photo:
+    image = Image.open(photo)
+    st.image(image, caption="Uploaded Photo", use_column_width=True)
+    img_array = np.array(image.convert("RGB"))
+    gray = cv2.cvtColor(img_array, cv2.COLOR_RGB2GRAY)
+    blur = cv2.GaussianBlur(gray, (5, 5), 0)
+    edges = cv2.Canny(blur, 50, 150)
+    contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    # Simple detection: if large dark contours found
+    large_contours = [c for c in contours if cv2.contourArea(c) > 2000]
+    if len(large_contours) > 0:
+        pothole_detected = True
+        st.success("✅ Pothole Detected by AI")
+    else:
+        st.warning("⚠️ No clear pothole detected, but you can still report")
+    photo_url = "Photo uploaded in app (check Streamlit)"
+
+# --- 3. DETAILS ---
+st.subheader("📏 3. Details")
+col1, col2, col3 = st.columns(3)
+with col1:
+    length = st.number_input("Length (cm)", min_value=0, value=50)
+with col2:
+    width = st.number_input("Width (cm)", min_value=0, value=40)
+with col3:
+    depth = st.number_input("Depth (cm)", min_value=0, value=10)
+
+road_name = st.text_input("Road / Landmark Name", value=address[:60])
+user_name = st.text_input("Your Name (Optional)", value="Guest")
+vehicle_no = st.text_input("Vehicle No (Optional)", value="")
+
+# Danger + Road Quality Calculation
+area_size = length * width
+if depth >= 10 or area_size >= 5000:
+    danger = "HIGH 🔴"
+elif depth >= 5 or area_size >= 2000:
+    danger = "MEDIUM 🟡"
+else:
+    danger = "LOW 🟢"
+
+if danger == "HIGH 🔴":
+    quality = "Very Bad"
+elif danger == "MEDIUM 🟡":
+    quality = "Bad"
+else:
+    quality = "Average"
+
+st.write(f"**Danger Level:** {danger}")
+st.write(f"**Road Quality:** {quality}")
+st.write(f"**Details:** Length {length}cm, Width {width}cm, Depth {depth}cm")
+
+auto_send = st.toggle("Auto-Send to Municipality", value=True)
+
+# --- 4. SUBMIT ---
+if st.button("🚀 SUBMIT REPORT", use_container_width=True):
+    time_now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    details = f"Length {length}cm, Width {width}cm, Depth {depth}cm, Road: {road_name}, Photo: {photo_url}"
+
+    if auto_send:
+        payload = {
+            "time": time_now,
+            "location": address,
+            "maps": maps_link,
+            "danger": danger,
+            "quality": quality,
+            "details": details,
+            "latitude": lat,
+            "longitude": lon,
+            "road": road_name,
+            "name": user_name,
+            "vehicle_no": vehicle_no,
+            "municipality_area": matched_area,
+            "municipality_email": municipality_email,
+            "bbmp_email": municipality_email,
+        }
+        try:
+            requests.post(MUNICIPALITY_WEBHOOK, json=payload, timeout=10)
+            st.success("Report Saved ✅")
+            st.success(f"Auto-Sent to: {matched_area} ({municipality_email})")
+        except Exception as e:
+            st.error(f"Send failed: {e}")
+    else:
+        st.info("Auto-Send is OFF. Report not sent to municipality.")
+        st.write(payload)
