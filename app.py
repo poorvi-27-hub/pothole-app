@@ -6,7 +6,7 @@ import pandas as pd
 import datetime
 import requests
 
-MUNICIPALITY_WEBHOOK = "PASTE_YOUR_APPS_SCRIPT_LINK_HERE"
+MUNICIPALITY_WEBHOOK = "https://script.google.com/macros/s/AKfycbxGAzsI13bV5uP7MtHXhgNNjmXCYmjd6mS0J78CK80apK-7owYmSQ5ZvyCOQK_6xI-s/exec"
 
 # --- AUTO MUNICIPALITY MAP ---
 MUNICIPALITY_MAP = {
